@@ -1066,4 +1066,116 @@ mod tests {
             ));
         }
     }
+
+    // ── Property tests vs. a num-bigint reference ────────────────────────
+    // Carry-heavy foreign-field arithmetic: `add_mod`, `sub` and `mul` over
+    // operands biased toward carry-boundary limbs (`0`, `1`, `base-2`,
+    // `base-1`), plus near-zero, near-modulus and uniform random values,
+    // each cross-checked against an independent num-bigint reference.
+
+    use proptest::prelude::*;
+    use proptest::test_runner::TestRunner;
+
+    fn nonnative_operand(p: eth_u256, num_limbs: usize) -> impl Strategy<Value = eth_u256> {
+        let base = eth_u256::ONE << LIMB_BITS;
+        let max_limb = u64::MAX;
+        let boundary_limb = prop_oneof![Just(0u64), Just(1u64), Just(max_limb), Just(max_limb.saturating_sub(1)), any::<u64>()];
+        let compose = move |ls: Vec<u64>| {
+            let mut v = eth_u256::ZERO;
+            for &l in ls.iter() {
+                v = v * base + eth_u256::from(l);
+            }
+            v
+        };
+        let boundary = prop::collection::vec(boundary_limb, num_limbs..=num_limbs).prop_map(compose);
+        let small = (0u64..=1023u64).prop_map(move |s| eth_u256::from(s));
+        let near_max = (0u64..=1023u64).prop_map(move |s| eth_u256::MAX - eth_u256::from(s));
+        let near_p = (0u64..=1023u64).prop_map(move |s| p - eth_u256::from(s));
+        let uniform = prop::collection::vec(any::<u64>(), num_limbs..=num_limbs).prop_map(compose);
+        prop_oneof![boundary, small, near_max, near_p, uniform].prop_map(move |v| v % p)
+    }
+
+    #[test]
+    fn prop_add_mod_matches_reference() {
+        let env = env();
+        let cases = 512u32;
+        for field in both_fields(&env) {
+            let p = field.modulus.recompose();
+            let bp = big_eth(p);
+            let num_limbs = field.num_limbs() as usize;
+            let strategy = nonnative_operand(p, num_limbs);
+            let pair = (strategy.clone(), strategy);
+            let mut runner = TestRunner::with_config(ProptestConfig::with_cases(cases));
+            let result = runner.run(&pair, |&(av, bv)| {
+                let a = Fp::from_u256(&env, &field, from_eth_v(&env, av)).unwrap();
+                let b = Fp::from_u256(&env, &field, from_eth_v(&env, bv)).unwrap();
+                prop_assert_eq!(
+                    field.add_mod(&env, &a, &b).unwrap().to_u256(&env),
+                    u256_from_big(&env, &((&big_eth(av) + &big_eth(bv)) % bp.clone()))
+                );
+            });
+            match result {
+                Ok(_) => {}
+                Err(_) => panic!(
+                    "prop_add_mod_matches_reference failed (see proptest output above)"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn prop_sub_matches_reference() {
+        let env = env();
+        let cases = 512u32;
+        for field in both_fields(&env) {
+            let p = field.modulus.recompose();
+            let bp = big_eth(p);
+            let num_limbs = field.num_limbs() as usize;
+            let strategy = nonnative_operand(p, num_limbs);
+            let pair = (strategy.clone(), strategy);
+            let mut runner = TestRunner::with_config(ProptestConfig::with_cases(cases));
+            let result = runner.run(&pair, |&(av, bv)| {
+                let a = Fp::from_u256(&env, &field, from_eth_v(&env, av)).unwrap();
+                let b = Fp::from_u256(&env, &field, from_eth_v(&env, bv)).unwrap();
+                prop_assert_eq!(
+                    field.sub(&env, &a, &b).unwrap().to_u256(&env),
+                    u256_from_big(&env, &((&big_eth(av) + bp.clone() - &big_eth(bv)) % bp.clone()))
+                );
+            });
+            match result {
+                Ok(_) => {}
+                Err(_) => panic!(
+                    "prop_sub_matches_reference failed (see proptest output above)"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn prop_mul_matches_reference() {
+        let env = env();
+        let cases = 512u32;
+        for field in both_fields(&env) {
+            let p = field.modulus.recompose();
+            let bp = big_eth(p);
+            let num_limbs = field.num_limbs() as usize;
+            let strategy = nonnative_operand(p, num_limbs);
+            let pair = (strategy.clone(), strategy);
+            let mut runner = TestRunner::with_config(ProptestConfig::with_cases(cases));
+            let result = runner.run(&pair, |&(av, bv)| {
+                let a = Fp::from_u256(&env, &field, from_eth_v(&env, av)).unwrap();
+                let b = Fp::from_u256(&env, &field, from_eth_v(&env, bv)).unwrap();
+                prop_assert_eq!(
+                    field.mul(&env, &a, &b).unwrap().to_u256(&env),
+                    u256_from_big(&env, &((&big_eth(av) * &big_eth(bv)) % bp.clone()))
+                );
+            });
+            match result {
+                Ok(_) => {}
+                Err(_) => panic!(
+                    "prop_mul_matches_reference failed (see proptest output above)"
+                ),
+            }
+        }
+    }
 }
